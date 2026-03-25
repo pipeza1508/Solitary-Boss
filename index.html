@@ -2,39 +2,34 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <title>Fixed: No-Freeze Boss Tracker</title>
+    <title>Syncable Boss Tracker</title>
     <style>
         body { font-family: 'Segoe UI', sans-serif; background: #121212; color: #e0e0e0; padding: 20px; }
         .controls { background: #1e1e1e; padding: 15px; border-radius: 8px; margin-bottom: 20px; border: 1px solid #333; }
         .boss-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 15px; }
-        
         .boss-card { background: #1e1e1e; padding: 15px; border-radius: 10px; border-left: 6px solid #444; position: relative; transition: 0.3s; }
-        .boss-card.inactive { opacity: 0.4; border-left-color: #222; filter: grayscale(0.8); }
-        .boss-card.active { border-left-color: #00ffcc; opacity: 1; }
+        .boss-card.inactive { opacity: 0.4; filter: grayscale(0.8); }
+        .boss-card.active { border-left-color: #00ffcc; }
         .boss-card.warning { border-left-color: #ffcc00; background: #2a2510; }
         .boss-card.spawned { border-left-color: #ff4444; background: #2a1010; animation: blink 1s infinite; }
-        
         @keyframes blink { 50% { opacity: 0.7; } }
         .timer-display { font-size: 2rem; font-weight: bold; margin: 10px 0; color: #fff; height: 40px; }
         input { background: #333; color: white; border: 1px solid #555; padding: 5px; border-radius: 4px; margin: 2px; }
         button { padding: 8px; cursor: pointer; border: none; border-radius: 5px; font-weight: bold; margin-top: 5px; }
-        
         .btn-reset { background: #00ffcc; color: #000; width: 100%; }
         .btn-toggle { background: #555; color: white; width: 100%; margin-bottom: 5px; }
         .btn-toggle.on { background: #2ecc71; }
         .btn-add { background: #2ecc71; color: white; }
         .btn-del { background: #e74c3c; color: white; position: absolute; top: 10px; right: 10px; padding: 2px 8px; }
-
         #overlay { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); z-index: 999; justify-content: center; align-items: center; text-align: center; }
         .popup-content { background: #222; padding: 50px; border: 5px solid #ff4444; border-radius: 20px; }
-        .popup-content h1 { font-size: 4rem; color: #ff4444; margin: 0; }
     </style>
 </head>
 <body>
 
     <div id="overlay">
         <div class="popup-content">
-            <h1>BOSS SPAWNED!</h1>
+            <h1 style="font-size: 4rem; color: #ff4444;">BOSS SPAWNED!</h1>
             <p id="spawn-name" style="font-size: 2rem; color: white;"></p>
             <button style="font-size: 1.5rem; padding: 10px 30px;" onclick="closePopup()">DISMISS ALARM</button>
         </div>
@@ -43,10 +38,11 @@
     <h2>Boss Hunting Dashboard</h2>
     
     <div class="controls">
-        <strong>Add New Boss:</strong>
         <input type="text" id="newName" placeholder="Boss Name/Map">
         <input type="number" id="newTime" placeholder="Mins" style="width: 60px;">
         <button class="btn-add" onclick="addNewBoss()">+ Add Boss</button>
+        <button style="background:#3498db; color:white;" onclick="exportSetup()">Copy Sync Code</button>
+        <button style="background:#9b59b6; color:white;" onclick="importSetup()">Paste Sync Code</button>
     </div>
 
     <div id="container" class="boss-grid"></div>
@@ -54,7 +50,7 @@
 
     <script>
         let bosses = JSON.parse(localStorage.getItem('myBosses')) || [];
-        let activeTimers = {}; 
+        let activeIntervals = {};
 
         function save() { localStorage.setItem('myBosses', JSON.stringify(bosses)); }
 
@@ -72,21 +68,22 @@
         }
 
         function renderAll() {
+            const container = document.getElementById('container');
+            container.innerHTML = '';
             bosses.forEach(b => createCard(b));
+            startBackgroundRefresher();
         }
 
         function createCard(boss) {
-            if (document.getElementById(`card-${boss.id}`)) return;
-
             const div = document.createElement('div');
             div.id = `card-${boss.id}`;
             div.className = `boss-card ${boss.enabled ? 'active' : 'inactive'}`;
             div.innerHTML = `
                 <button class="btn-del" onclick="removeBoss(${boss.id})">X</button>
-                <input type="text" class="name-in" value="${boss.name}" onchange="updateBoss(${boss.id}, 'name', this.value)" style="width: 70%">
-                <div class="timer-display" id="time-${boss.id}">${boss.enabled ? 'Ready' : 'Paused'}</div>
+                <input type="text" value="${boss.name}" onchange="updateBoss(${boss.id}, 'name', this.value)" style="width: 70%">
+                <div class="timer-display" id="time-${boss.id}">Ready</div>
                 <div style="font-size: 0.8rem">Interval: 
-                    <input type="number" class="min-in" value="${boss.min}" onchange="updateBoss(${boss.id}, 'min', this.value)" style="width: 40px"> mins
+                    <input type="number" value="${boss.min}" onchange="updateBoss(${boss.id}, 'min', this.value)" style="width: 40px"> mins
                 </div>
                 <button id="tog-${boss.id}" class="btn-toggle ${boss.enabled ? 'on' : ''}" onclick="toggleBoss(${boss.id})">
                     ${boss.enabled ? '● ACTIVE' : '○ IN-ACTIVE'}
@@ -105,76 +102,78 @@
         function toggleBoss(id) {
             const boss = bosses.find(b => b.id === id);
             boss.enabled = !boss.enabled;
-            
-            const card = document.getElementById(`card-${id}`);
-            const togBtn = document.getElementById(`tog-${id}`);
-            const resBtn = document.getElementById(`res-${id}`);
-            const display = document.getElementById(`time-${id}`);
-
-            card.className = `boss-card ${boss.enabled ? 'active' : 'inactive'}`;
-            togBtn.className = `btn-toggle ${boss.enabled ? 'on' : ''}`;
-            togBtn.innerText = boss.enabled ? '● ACTIVE' : '○ IN-ACTIVE';
-            resBtn.disabled = !boss.enabled;
-
-            if (!boss.enabled) {
-                clearInterval(activeTimers[id]);
-                delete activeTimers[id];
-                display.innerText = 'Paused';
-            } else {
-                display.innerText = 'Ready';
-            }
+            if (!boss.enabled) boss.nextSpawn = null;
             save();
+            renderAll();
         }
 
         function addNewBoss() {
             const name = document.getElementById('newName').value || "New Boss";
             const min = parseInt(document.getElementById('newTime').value) || 60;
-            const newBoss = { id: Date.now(), name, min, enabled: true };
-            bosses.push(newBoss);
+            bosses.push({ id: Date.now(), name, min, enabled: true, nextSpawn: null });
             save();
-            createCard(newBoss);
+            renderAll();
         }
 
         function removeBoss(id) {
-            clearInterval(activeTimers[id]);
-            delete activeTimers[id];
             bosses = bosses.filter(b => b.id !== id);
-            document.getElementById(`card-${id}`).remove();
             save();
+            renderAll();
         }
 
         function startTimer(id) {
             const boss = bosses.find(b => b.id === id);
-            const card = document.getElementById(`card-${id}`);
-            const display = document.getElementById(`time-${id}`);
-            let totalSeconds = boss.min * 60;
+            boss.nextSpawn = Date.now() + (boss.min * 60 * 1000);
+            boss.notified = false;
+            save();
+        }
 
-            clearInterval(activeTimers[id]);
-            card.className = 'boss-card active';
+        function startBackgroundRefresher() {
+            setInterval(() => {
+                const now = Date.now();
+                bosses.forEach(boss => {
+                    const display = document.getElementById(`time-${boss.id}`);
+                    const card = document.getElementById(`card-${boss.id}`);
+                    if (!display || !boss.enabled || !boss.nextSpawn) return;
 
-            activeTimers[id] = setInterval(() => {
-                totalSeconds--;
-                let m = Math.floor(totalSeconds / 60);
-                let s = totalSeconds % 60;
-                
-                display.innerText = `${m}m ${s}s`;
+                    const diff = boss.nextSpawn - now;
 
-                if (totalSeconds === 300) card.classList.add('warning');
-                
-                if (totalSeconds <= 0) {
-                    clearInterval(activeTimers[id]);
-                    delete activeTimers[id];
-                    display.innerText = "SPAWNED!";
-                    card.className = 'boss-card spawned';
-                    triggerAlarm(boss.name);
-                }
+                    if (diff <= 0) {
+                        display.innerText = "SPAWNED!";
+                        card.className = "boss-card spawned";
+                        if (!boss.notified) {
+                            triggerAlarm(boss.name);
+                            boss.notified = true;
+                            save();
+                        }
+                    } else {
+                        const m = Math.floor(diff / 60000);
+                        const s = Math.floor((diff % 60000) / 1000);
+                        display.innerText = `${m}m ${s}s`;
+                        card.className = diff < 300000 ? "boss-card warning" : "boss-card active";
+                    }
+                });
             }, 1000);
         }
 
-        window.onload = () => { 
-            Notification.requestPermission(); 
-            renderAll(); 
-        };
+        function exportSetup() {
+            const code = btoa(JSON.stringify(bosses));
+            navigator.clipboard.writeText(code);
+            alert("Sync Code Copied! Send this to your friend.");
+        }
+
+        function importSetup() {
+            const code = prompt("Paste your friend's Sync Code here:");
+            if (code) {
+                try {
+                    bosses = JSON.parse(atob(code));
+                    save();
+                    renderAll();
+                } catch (e) { alert("Invalid Code!"); }
+            }
+        }
+
+        window.onload = () => { Notification.requestPermission(); renderAll(); };
     </script>
 </body>
 </html>
